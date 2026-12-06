@@ -5,6 +5,11 @@ import pytest
 from agentfly.core import Context
 from agentfly.rewards.vlm_as_judge import simuscene_rewards as sr
 
+# An integration test against a served VLM judge: without one it waits on the server and never returns (it held
+# up a whole run of the suite, 2026-12-01). Skipped; to run it, serve the model, fill the values below and
+# remove this mark.
+pytestmark = pytest.mark.skip(reason="needs a served VLM judge (fill VLM_SERVER_IPS and remove the mark)")
+
 # Fill these values manually before running this integration test.
 VLM_MODELS = ["Qwen/Qwen2.5-VL-72B-Instruct"]
 VLM_SERVER_IPS = ["127.0.0.1"]

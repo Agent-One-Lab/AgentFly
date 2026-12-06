@@ -2,7 +2,11 @@ import pytest
 import os
 import contextlib
 # Set ENROOT_IMAGES_PATH in your shell before running this test; see docs/examples/swe.md.
-os.environ.setdefault("ENROOT_IMAGES_PATH", "/path/to/enroot/images/r2e-gym-lite")
+# No placeholder default: enroot reads the variable when it is first imported, so a made-up path set here at
+# collection time reached every container test collected after this file (they failed with "Permission denied:
+# '/path'" in a run of the whole suite).
+if not os.environ.get("ENROOT_IMAGES_PATH"):
+    pytest.skip("needs ENROOT_IMAGES_PATH (the pulled task images)", allow_module_level=True)
 os.environ["ENROOT_ASYNC"] = "1"
 import enroot
 

@@ -144,18 +144,23 @@ def assemble_row(messages: List[Dict[str, Any]], input_ids: np.ndarray, action_m
         routes = np.full((length, *chunks[0].rows.shape[1:]), PAD, dtype=np.uint8)
     status = "ok" if chunks else "none"
     expected_start = 0
+    after = 0  # where the previous turn ended: turns are in row order, and a repeated turn has the same ids
     for msg in turns:
         sampled = [int(t) for t in msg["token_ids"]]
         chunk = msg.get(ROUTES)
         position = chunk.prompt_len if isinstance(chunk, RoutedRows) else None
         if position is None:
-            # No rows for this turn: find its span by its ids, for the log-probabilities only.
-            position = next((b for b, _ in spans if input_ids[b : b + len(sampled)].tolist() == sampled), None)
+            # No rows for this turn: find its span by its ids, for the log-probabilities only. The search starts
+            # after the previous turn, so a turn identical to an earlier one is not placed on the earlier one.
+            position = next(
+                (b for b, _ in spans if b >= after and input_ids[b : b + len(sampled)].tolist() == sampled), None
+            )
             if chunks:
                 status = "turn_without_rows"
         if position is None or input_ids[position : position + len(sampled)].tolist() != sampled:
             status = "sampled_ids_moved" if chunks else status
             continue
+        after = position + len(sampled)
         if msg.get(LOGPROBS) is not None:
             values = np.asarray(msg[LOGPROBS], dtype=np.float32)[: len(sampled)]
             log_probs[position : position + len(values)] = values

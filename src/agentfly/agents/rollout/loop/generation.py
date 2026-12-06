@@ -209,6 +209,12 @@ def trim_token_ids_to_content(messages, response_texts, tokenizer, splits=None) 
         if not text.startswith(head):
             continue
         text = text[len(head):]
+        # When all that follows the kept text is the end of the turn (special tokens only, e.g. ``<|im_end|>``
+        # right after ``</python>``), the model ended the turn there itself: keep those ids, so the token and
+        # its log-probability stay sampled instead of being dropped and re-added by the template.
+        special = set(getattr(tokenizer, "all_special_ids", None) or [])
+        if special and all(int(t) in special for t in ids[k:]):
+            k = len(ids)
         removed += len(ids) - k
         msg["token_ids"] = list(ids[:k])
         msg["content"] = text if isinstance(msg.get("content"), str) else [{"type": "text", "text": text}]

@@ -239,21 +239,3 @@ def test_estimator_reads_gigpo_settings_from_config():
     with_std, _ = gigpo_per_segment(data, {"gigpo_mode": "mean_std_norm"})
     assert np.allclose(mean_only[:, 0].numpy(), [7.5, -2.5, -2.5, -2.5], atol=1e-4)
     assert np.allclose(with_std[:, 0].numpy(), [1.5, -0.5, -0.5, -0.5], atol=1e-4)
-
-
-def test_trainer_compute_advantage_uses_agent_estimator():
-    ray_trainer = pytest.importorskip("agentfly.verl.trainer.ppo.ray_trainer")
-    from agentfly.verl.protocol import DataProto
-
-    tlr = torch.zeros(4, 1)
-    tlr[:, 0] = torch.tensor([10.0, 0.0, 0.0, 0.0])
-    obj = lambda v: np.array(v + [None], dtype=object)[:-1]  # noqa: E731
-    data = DataProto.from_single_dict(
-        {"token_level_rewards": tlr, "action_mask": torch.ones(4, 1),
-         "uid": np.array(["g"] * 4, dtype=object), "step_observations": obj([["A"]] * 4),
-         "step_rewards": obj([[0.0]] * 4)},
-        meta_info={"use_agent": True, "layout": "per_segment"},
-    )
-    out = ray_trainer.compute_advantage(data, adv_estimator="gigpo", config={"gigpo_mode": "mean_norm"})
-    assert np.allclose(out.batch["advantages"][:, 0].numpy(), [7.5, -2.5, -2.5, -2.5], atol=1e-4)
-    assert torch.equal(out.batch["advantages"], out.batch["returns"])

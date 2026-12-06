@@ -1,7 +1,8 @@
 """Rollout metrics — a consumer of the rollout's progress, separated from the loop.
 
-``RolloutMetrics`` owns the metric aggregation/emission that used to live inside
-``ChainRollout`` as ``monitor_chain`` / ``monitor_step``. The loop feeds it:
+``RolloutMetrics`` publishes a rollout's metrics through the monitor. It does not compute them: an episode's
+record and the aggregation of a set of records are in :mod:`.records`, which a trainer's hook uses too, with
+its own way of publishing. The loop feeds it:
 
 - :meth:`record_episode` once per episode as it ends (the ``EpisodeEnded`` point), and
 - :meth:`record_step` once the whole rollout is drained.
@@ -57,6 +58,7 @@ def aggregate_tool_metrics(results: Iterable[Optional[ToolResult]]) -> Dict[str,
 
 
 DEFAULT_SUCCESS_THRESHOLD = 1.0
+STEP_AXIS = "agent/rollout/step"  # the x axis of everything reported here
 
 
 def group_rewards(trajectories: Iterable[Trajectory]) -> Dict[str, List[float]]:
@@ -179,51 +181,6 @@ def rollout_summary(
     return " ".join(parts)
 
 
-def emit_turn_and_tool_averages(
-    *,
-    global_step: int,
-    prefix: str,
-    turn_counts: List[int],
-    tool_counts: List[Dict[str, int]],
-) -> None:
-    """Emit ``<prefix>/avg_turns``, ``<prefix>/avg_tool_calls`` and
-    ``<prefix>/tool_calls/<tool>``: per-run averages of turns and tool calls. Empty
-    inputs emit nothing."""
-    if turn_counts:
-        emit(
-            MetricEvent(
-                kind="scalar",
-                name=f"{prefix}/avg_turns",
-                value=sum(turn_counts) / len(turn_counts),
-                x=global_step,
-                x_name="agent/rollout/step",
-            )
-        )
-    if tool_counts:
-        tool_calls_by_name: Counter[str] = Counter()
-        for counts in tool_counts:
-            tool_calls_by_name.update(counts)
-        emit(
-            MetricEvent(
-                kind="scalar",
-                name=f"{prefix}/avg_tool_calls",
-                value=sum(tool_calls_by_name.values()) / len(tool_counts),
-                x=global_step,
-                x_name="agent/rollout/step",
-            )
-        )
-        for tool_name, tool_call_count in tool_calls_by_name.items():
-            emit(
-                MetricEvent(
-                    kind="scalar",
-                    name=f"{prefix}/tool_calls/{tool_name}",
-                    value=tool_call_count / len(tool_counts),
-                    x=global_step,
-                    x_name="agent/rollout/step",
-                )
-            )
-
-
 class RolloutMetrics:
     """Emit each report from its supplied data without accumulating chain state."""
 
@@ -269,191 +226,48 @@ class RolloutMetrics:
         *,
         global_step: int,
         trajectories: List[Trajectory],
+        records: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         """Report a completed batch without retaining or mutating its trajectories.
 
-        Empty batches emit no summaries. Missing durations are omitted from timing
-        statistics; zero is valid. Duration ties select the first trajectory in the
-        supplied order for detailed logging. Execution-count averages omit missing
-        fields independently; measured zeros are included. Segments are context
-        views, not execution records, and are used only for the segment count.
+        ``records``: the batch's episode records when the caller has more to say about the episodes than their
+        trajectories do (an outcome graded elsewhere, the group they belong to); by default they are built here.
+
+        The values are :func:`.records.summarize` of the batch's episode records (what they are and how missing
+        fields count is said there); this method only publishes them, through the monitor, on the rollout's
+        axis. Empty batches publish nothing. With the values go two trajectories as text (a random one and the
+        slowest; duration ties select the first in the supplied order) and one console line.
         """
         if not trajectories:
             return
+        from .records import episode_record, summarize  # here: records builds on this module
 
+        if records is None:
+            records = [episode_record(t) for t in trajectories]
+        scalars, histograms = summarize(records, success_threshold=self.success_threshold)
+        scalars[f"{STEP_AXIS}"] = global_step
+        for kind, values in (("scalar", scalars), ("hist", histograms)):
+            for name, value in values.items():
+                emit(MetricEvent(kind=kind, name=name, value=value, x=global_step, x_name=STEP_AXIS))
+
+        texts = {"agent/rollout/sample_trajectory": random.choice(trajectories)}
         timed_trajectories = [t for t in trajectories if t.rollout_time_sec is not None]
         if timed_trajectories:
-            vals = [t.rollout_time_sec for t in timed_trajectories]
-            min_t = min(vals)
-            max_t = max(vals)
-            avg_t = sum(vals) / len(vals)
+            # Its payload matches sample_trajectory and preserves every context segment.
+            texts["agent/rollout/slowest_message"] = max(timed_trajectories, key=lambda t: t.rollout_time_sec)
+        for name, trajectory in texts.items():
+            emit(MetricEvent(kind="text", name=name, value=json.dumps(serialize_for_json(trajectory), indent=2),
+                             x=global_step, x_name=STEP_AXIS))
 
-            for name, value in (
-                ("agent/rollout/time/min", min_t),
-                ("agent/rollout/time/max", max_t),
-                ("agent/rollout/time/avg", avg_t),
-            ):
-                emit(
-                    MetricEvent(
-                        kind="scalar",
-                        name=name,
-                        value=value,
-                        x=global_step,
-                        x_name="agent/rollout/step",
-                    )
-                )
-
-        turn_counts = [t.num_turns for t in trajectories if t.num_turns is not None]
-        tool_counts = [t.tool_call_counts for t in trajectories if t.tool_call_counts is not None]
-        avg_segments = sum(t.num_segments for t in trajectories) / len(trajectories)
-
-        ent = MetricEvent(
-            kind="scalar",
-            name="agent/rollout/avg_segments",
-            value=avg_segments,
-            x=global_step,
-            x_name="agent/rollout/step",
-        )
-        emit(ent)
-
-        ent = MetricEvent(
-            kind="scalar",
-            name="agent/rollout/step",
-            value=global_step,
-            x=global_step,
-            x_name="agent/rollout/step",
-        )
-        emit(ent)
-
-        emit_turn_and_tool_averages(
-            global_step=global_step, prefix="agent/rollout", turn_counts=turn_counts, tool_counts=tool_counts
-        )
-
-        # Subagent sessions (Trajectory.sessions after the main agent's): the same averages
-        # per agent name, and how many subagents an episode started. Nothing without them.
-        subagent_sessions = [entry for t in trajectories for entry in t.sessions[1:]]
-        if subagent_sessions:
-            emit(
-                MetricEvent(
-                    kind="scalar",
-                    name="agent/rollout/avg_subagents",
-                    value=len(subagent_sessions) / len(trajectories),
-                    x=global_step,
-                    x_name="agent/rollout/step",
-                )
-            )
-            by_agent: Dict[str, List[Dict[str, Any]]] = {}
-            for entry in subagent_sessions:
-                by_agent.setdefault(entry.get("agent") or "subagent", []).append(entry)
-            for agent_name, entries in by_agent.items():
-                emit_turn_and_tool_averages(
-                    global_step=global_step,
-                    prefix=f"agent/rollout/{agent_name}",
-                    turn_counts=[e["turns"] for e in entries if e.get("turns") is not None],
-                    tool_counts=[e["tool_call_counts"] for e in entries if e.get("tool_call_counts") is not None],
-                )
-
-        sample_trajectory_json = json.dumps(serialize_for_json(random.choice(trajectories)), indent=2)
-        evt = MetricEvent(
-            kind="text",
-            name="agent/rollout/sample_trajectory",
-            value=sample_trajectory_json,
-            x=global_step,
-            x_name="agent/rollout/step",
-        )
-        emit(evt)
-
-        if timed_trajectories:
-            slowest_trajectory = max(timed_trajectories, key=lambda t: t.rollout_time_sec)
-            # Keep the event name; its payload now matches sample_trajectory and
-            # preserves every context segment. Runtime-only steps stay excluded.
-            evt = MetricEvent(
-                kind="text",
-                name="agent/rollout/slowest_message",
-                value=json.dumps(serialize_for_json(slowest_trajectory), indent=2),
-                x=global_step,
-                x_name="agent/rollout/step",
-            )
-            emit(evt)
-
-        # Compute reward + extras from the typed Trajectory objects. Chains without a
-        # reward function produce reward=None; filter those out before averaging.
-        reward_values = [t.reward for t in trajectories if t.reward is not None]
-        other_values: Dict[str, List[Any]] = defaultdict(list)
-        for t in trajectories:
-            for k, v in t.metrics.items():
-                other_values[k].append(v)
-
-        if reward_values:
-            avg_reward = sum(reward_values) / len(reward_values)
-            evt = MetricEvent(
-                kind="scalar",
-                name="agent/rollout/reward",
-                value=avg_reward,
-                x=global_step,
-                x_name="agent/rollout/step",
-            )
-            emit(evt)
-        for key, value in other_values.items():
-            if value and isinstance(value[0], (float, int)) and not isinstance(value[0], bool):
-                avg_value = sum(value) / len(value)
-                evt = MetricEvent(
-                    kind="scalar",
-                    name=f"agent/rollout/{key}",
-                    value=avg_value,
-                    x=global_step,
-                    x_name="agent/rollout/step",
-                )
-                emit(evt)
-
-        distribution = self.record_pass_rate_distribution(global_step=global_step, trajectories=trajectories)
+        distribution = {
+            name.removeprefix("agent/rollout/group/"): value
+            for name, value in scalars.items() if name.startswith("agent/rollout/group/")
+        }
         logger.info(
             rollout_summary(
                 global_step=global_step,
                 trajectories=trajectories,
-                distribution=distribution,
+                distribution=distribution or None,
                 success_threshold=self.success_threshold,
             )
         )
-
-    def record_pass_rate_distribution(
-        self,
-        *,
-        global_step: int,
-        trajectories: List[Trajectory],
-    ) -> Optional[Dict[str, Any]]:
-        """Report how this batch's per-task pass rates are distributed.
-
-        Emitted only when some task actually has several rollouts: with one sample per
-        task (validation, or ``group_size=1``) every pass rate is 0 or 1 by construction
-        and the distribution would say nothing about task difficulty. The raw per-task
-        pass rates go out as a histogram so the shape — U-shaped means a pool of
-        always-failed and always-solved tasks, i.e. little to learn from — is visible
-        per step, alongside the scalar fractions that plot as curves over training.
-        """
-        rewards_by_group = group_rewards(trajectories)
-        if max((len(r) for r in rewards_by_group.values()), default=0) < 2:
-            return None
-        distribution = pass_rate_distribution(rewards_by_group, success_threshold=self.success_threshold)
-        pass_rates = distribution.pop("pass_rates")
-
-        for key, value in distribution.items():
-            emit(
-                MetricEvent(
-                    kind="scalar",
-                    name=f"agent/rollout/group/{key}",
-                    value=value,
-                    x=global_step,
-                    x_name="agent/rollout/step",
-                )
-            )
-        emit(
-            MetricEvent(
-                kind="hist",
-                name="agent/rollout/group/pass_rate_hist",
-                value=pass_rates,
-                x=global_step,
-                x_name="agent/rollout/step",
-            )
-        )
-        return distribution

@@ -62,6 +62,7 @@ def tool(
     status: str = "success",
     max_length: int = 2048,
     auto_register: bool = True,
+    environment=False,
 ):
     """
     Decorator that registers a callable as a tool.
@@ -78,6 +79,11 @@ def tool(
             - "continue": The tool call is not the final step in the chain. The search will continue.
         max_length (int): The maximum length of the tool's output/observation.
         auto_register (bool): Whether to automatically register the tool. This is used to get tool by name.
+        environment (bool | callable): The tool acts on the episode's environment (a shell, a browser, a game).
+            Its body does that when the episode owns its environment. When an outside harness owns it
+            (:mod:`agentfly.serve`), such a call is not executed here: the response goes out to the harness and
+            its observation comes back. A callable takes the call's arguments and decides per call (e.g. a call
+            that only ends the run stays here).
     """
     from .tool_base import BaseTool
 
@@ -111,6 +117,7 @@ def tool(
                 "args": validated_schema["args"],
                 "max_length": max_length,
                 "status": status,
+                "environment": environment,
                 # Store the function as a class attribute for reference
                 "_func": func,
             },

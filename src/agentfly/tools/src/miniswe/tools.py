@@ -125,7 +125,12 @@ def is_submission(output: str) -> bool:
     return any(stripped.startswith(m) for m in SUBMIT_MARKERS)
 
 
-@tool(name="bash", max_length=1_000_000)
+def runs_in_environment(command: str = "", **_) -> bool:
+    """A bash call acts on the environment unless it is the bare submit, which only ends the run."""
+    return not is_bare_submit_command(command)
+
+
+@tool(name="bash", max_length=1_000_000, environment=runs_in_environment)
 async def miniswe_bash(command: str, context: Context):
     """
     Execute a bash command in the task container.

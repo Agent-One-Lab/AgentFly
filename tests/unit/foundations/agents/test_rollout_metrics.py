@@ -64,6 +64,8 @@ def test_step_emits_each_summary_once_with_existing_values(monkeypatch):
         "agent/rollout/tool_calls/search": 1.0,
         "agent/rollout/reward": 0.5,
         "agent/rollout/accuracy": 0.75,
+        "agent/rollout/episodes": 1.0,
+        "agent/rollout/episodes_lost": 0.0,
     }
     expected_texts = {"agent/rollout/sample_trajectory", "agent/rollout/slowest_message"}
 

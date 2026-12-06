@@ -175,6 +175,7 @@ class Rollout:
         on_invalid_tool_call: str = CONTROL_END,
         on_tool_error: str = CONTROL_CONTINUE,
         branch: bool = True,
+        report_metrics: bool = True,
     ):
         """Store the run's loop-control policy.
 
@@ -206,6 +207,9 @@ class Rollout:
         # Branching: whether episodes that record a branch point (Context.record_branch_point) get a second leaf
         # after the main episodes. Off for validation, where the extra leaves are cost without use.
         self.branch = bool(branch)
+        # Whether a run reports its own ``agent/rollout/*`` step metrics when it ends. Off for a caller that runs
+        # one episode per call and reports many of them together (agentfly.serve: per weight version).
+        self.report_metrics = bool(report_metrics)
         # Metrics x-axis; see resolve_global_step. A strategy instance is constructed per
         # run, so this counter only ever carries one run's step unless a caller supplies
         # its own — which is why callers that have a step counter should pass it.
@@ -411,7 +415,8 @@ class Rollout:
             ):
                 yield event
 
-        self.metrics.record_step(global_step=step, trajectories=self.trajectories_in_order())
+        if self.report_metrics:
+            self.metrics.record_step(global_step=step, trajectories=self.trajectories_in_order())
 
     def trajectories_in_order(self) -> List[Trajectory]:
         """The current run's finished trajectories in ``(group_idx, episode_idx)`` order."""

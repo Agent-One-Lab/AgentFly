@@ -139,6 +139,7 @@ class ChainRollout(Rollout):
         final_turn_reserve: int = 2048,
         final_turn_on_max_turns: bool = False,
         branch: bool = True,
+        report_metrics: bool = True,
         max_episode_seconds: Optional[float] = None,
         stop_outliers_sd: Optional[float] = None,
         stop_outliers_after: float = 0.8,
@@ -168,6 +169,7 @@ class ChainRollout(Rollout):
         """
         super().__init__(
             branch=branch,
+            report_metrics=report_metrics,
             on_no_tool_call=on_no_tool_call,
             on_invalid_tool_call=on_invalid_tool_call,
             on_tool_error=on_tool_error,
@@ -739,7 +741,11 @@ class ChainRollout(Rollout):
         action_input_step: Optional[Step] = None
         running_total_token_length = thought_step.total_token_length
 
+        # A tool can see the response it was called from and its own call (e.g. to hand the whole response to an
+        # external environment, :mod:`agentfly.serve`).
+        context.current_turn = thought_step.messages[-1]
         for tool_call in thought_step.messages[-1].get("tool_calls") or []:
+            context.current_tool_call = tool_call
             # A malformed call comes back as a ``status="invalid"`` result (submit_tool_call
             # no longer raises); ``resolve_tool_control`` below routes it via the run policy.
             result = await agent.execute_tool_call(

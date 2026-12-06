@@ -82,6 +82,9 @@ class BaseTool:
     ```
     """
 
+    # Whether a call acts on the episode's environment (see ``tool(environment=...)``).
+    environment = False
+
     # ========== Class Attributes ==========
     name: str | None = None
     description: str = ""

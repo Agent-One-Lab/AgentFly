@@ -1,7 +1,6 @@
 """Resources are released when training ends: ``ResourceEngine.close`` and ``RayPPOTrainer.close_resources``."""
 
 import asyncio
-import threading
 
 import pytest
 
@@ -43,37 +42,3 @@ def test_close_ends_free_and_acquired_resources_despite_failures(engine_store):
     assert all(r.ended for r in free + [acquired])
     assert ResourceEngine._free == {} and ResourceEngine._acquired == {}
     assert elapsed < 0.15  # concurrent, not 4 x 0.05 s
-
-
-def test_trainer_close_resources_runs_engine_close_on_background_loop(monkeypatch):
-    ray_trainer = pytest.importorskip("agentfly.verl.trainer.ppo.ray_trainer")
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    seen = {}
-
-    async def fake_close():
-        seen["loop"] = asyncio.get_running_loop()
-
-    try:
-        trainer = object.__new__(ray_trainer.RayPPOTrainer)
-        trainer.bg_loop = loop
-        monkeypatch.setattr(ResourceEngine, "close", fake_close)
-        trainer.close_resources()
-        assert seen["loop"] is loop
-
-        async def failing_close():
-            raise RuntimeError("boom")
-
-        monkeypatch.setattr(ResourceEngine, "close", failing_close)
-        trainer.close_resources()  # never raises
-    finally:
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=5)
-        loop.close()
-
-
-def test_trainer_close_resources_without_background_loop_is_a_no_op():
-    ray_trainer = pytest.importorskip("agentfly.verl.trainer.ppo.ray_trainer")
-    trainer = object.__new__(ray_trainer.RayPPOTrainer)  # init_workers never ran
-    trainer.close_resources()

@@ -1,0 +1,3 @@
+# Agent loops this hook adds to verl's registry (actor_rollout_ref.rollout.agent.agent_loop_config_path).
+- name: agentfly
+  _target_: agentfly.hooks.verl.agent_loop.AgentFlyAgentLoop

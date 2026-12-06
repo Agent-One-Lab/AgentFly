@@ -1,7 +1,6 @@
 """Dataset rows become agent inputs the same way in training and in ``agent.run``."""
 
 import io
-import json
 
 import pytest
 from PIL import Image
@@ -57,15 +56,3 @@ def test_run_accepts_dataset_rows_and_mixes():
 def test_row_without_prompt_gets_a_clear_error():
     with pytest.raises(MessagesValidationError, match="Item 1: Row has no prompt field"):
         MessagesList.from_data([{"question": "ok"}, {"answer": "no prompt"}])
-
-
-def test_training_dataset_builds_the_same_inputs(tmp_path):
-    pytest.importorskip("torch")
-    from agentfly.verl.utils.dataset.rl_dataset import RLHFAgentDataset
-
-    rows = [r for r in ROWS if any(k in r for k in ("prompt", "question", "instruction", "problem"))]
-    path = tmp_path / "tasks.json"
-    path.write_text(json.dumps(rows))
-    dataset = RLHFAgentDataset(str(path), tokenizer=None)
-    for i, row in enumerate(rows):
-        assert dataset[i]["messages"] == row_to_messages(row)

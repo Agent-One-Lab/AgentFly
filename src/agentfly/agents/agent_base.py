@@ -24,6 +24,7 @@ from ..core.context_config import ContextConfig
 # (``tokenize_trajectories`` / ``to_verl_dataproto``) so a bare
 # ``import agentfly.agents`` doesn't pull torch (~3s). It's only needed when
 # actually building tensors for the trainer.
+from ..serve.channel import external_environment
 from ..templates import *  # noqa: F403
 from ..tools.src.skills import Skill
 from ..tools.tool_base import BaseTool, submit_tool_call
@@ -418,6 +419,14 @@ class BaseAgent(ABC):
                     template=self.template,
                     **config_kwargs,
                 )
+            elif backend == "verl_client":
+                from ..hooks.verl.backend import VerlClientBackend  # verl's V1 trainer (agentfly.hooks.verl)
+
+                llm_engine = VerlClientBackend(model_name_or_path, self.template, **config_kwargs)
+            elif backend == "tito":
+                from ..hooks.rl360.backend import TitoBackend  # needs RL360's agent360 package
+
+                llm_engine = TitoBackend(model_name_or_path, self.template, **config_kwargs)
             elif backend == "client":
                 llm_engine = ClientBackend(model_name_or_path, **config_kwargs)
             else:
@@ -718,6 +727,14 @@ class BaseAgent(ABC):
         """Execute a tool call."""
         tool_name = tool_call["function"]["name"]
         tool_input = tool_call["function"]["arguments"]
+
+        # An outside harness owns the environment (agentfly.serve): a call of an environment tool is not run
+        # here. Its whole response goes to the harness and the observation comes back.
+        channel = external_environment(context)
+        if channel is not None:
+            result = await channel.tool_result(self, context, tool_call)
+            if result is not None:
+                return result
 
         # Execute tool call. A malformed call comes back as a ``status="invalid"`` result
         # (not raised); the rollout applies its ``on_invalid_tool_call`` policy.
